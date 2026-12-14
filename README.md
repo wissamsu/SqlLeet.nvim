@@ -33,13 +33,15 @@ cases without leaving the editor.
 - `python3` with the `sqlite3` module (part of the Python standard library)
 - Network access the first time the catalog is fetched
 
+There are no Neovim plugin dependencies; everything else is built in.
+
 ## Installation
 
 With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
-  "wissamsu/sqlleet.nvim",
+  "wissamsu/sqlleet",
   cmd = {
     "SQLLeet",
     "SQLLeetList",
