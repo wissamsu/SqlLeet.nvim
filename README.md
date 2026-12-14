@@ -41,7 +41,7 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
-  "wissamsu/sqlleet.nvim",
+  "wissamsu/SqlLeet.nvim",
   cmd = {
     "SQLLeet",
     "SQLLeetList",
