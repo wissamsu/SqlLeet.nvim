@@ -217,14 +217,21 @@ function M.list()
     vim.wo[win].wrap = false
 
     local sel, items, ns = 1, {}, vim.api.nvim_create_namespace("sqlleet_picker")
+    local pns = vim.api.nvim_create_namespace("sqlleet_prompt")
     local rendering = false
     local last_prompt = nil
 
+    local function draw_prompt()
+      vim.api.nvim_buf_clear_namespace(buf, pns, 0, -1)
+      vim.api.nvim_buf_set_extmark(buf, pns, 0, 0,
+        { virt_text = { { "> " } }, virt_text_pos = "inline", priority = 10 })
+    end
+
     local function render()
       rendering = true
-      local prompt = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "> "
+      local prompt = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ""
       last_prompt = prompt
-      local q = prompt:gsub("^>%s?", "")
+      local q = prompt
       items = vim.tbl_filter(function(p)
         return fuzzy_match(q, p.title .. " " .. tostring(p.num or "") .. " " .. p.id
           .. " " .. p.difficulty .. " " .. table.concat(p.topics or {}, " "))
@@ -246,6 +253,7 @@ function M.list()
       if #items == 0 then lines[#lines + 1] = "  (no problems match)" end
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+      draw_prompt()
       for _, entry in ipairs(all_segs) do
         local row, segs = entry[1], entry[2]
         for _, s in ipairs(segs) do
@@ -309,14 +317,17 @@ function M.list()
       buffer = buf,
       callback = function()
         if rendering then return end
-        local prompt = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "> "
-        if prompt == last_prompt then return end
+        local prompt = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ""
+        if prompt == last_prompt then
+          draw_prompt()
+          return
+        end
         sel = 1
         render()
       end,
     })
 
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "> ", "" })
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "", "" })
     render()
     vim.cmd("startinsert")
   end)
