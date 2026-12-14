@@ -92,6 +92,55 @@ def compare(cols, rows, exp, ordered):
     return None
 
 
+def compare_cells(cols, rows, exp, ordered):
+    expected_cols = exp["columns"]
+    expected_rows = exp["rows"] or []
+    if [c.lower() for c in cols] != [c.lower() for c in expected_cols]:
+        return {
+            "columns_match": False,
+            "expected_columns": expected_cols,
+            "expected_count": len(expected_rows),
+            "matched": 0,
+            "row_ok": [False] * len(rows),
+            "cell_ok": [[False] * len(r) for r in rows],
+        }
+    row_ok = [False] * len(rows)
+    cell_ok = [[False] * len(r) for r in rows]
+    if ordered:
+        for i, (r, e) in enumerate(zip(rows, expected_rows)):
+            if len(r) == len(e):
+                cell_ok[i] = [eq_val(x, y) for x, y in zip(r, e)]
+                row_ok[i] = all(cell_ok[i])
+    else:
+        used = [False] * len(expected_rows)
+        for i, r in enumerate(rows):
+            for idx, e in enumerate(expected_rows):
+                if not used[idx] and len(r) == len(e) and all(eq_val(x, y) for x, y in zip(r, e)):
+                    used[idx] = True
+                    row_ok[i] = True
+                    cell_ok[i] = [True] * len(r)
+                    break
+            else:
+                best, best_score = None, -1
+                for idx, e in enumerate(expected_rows):
+                    if used[idx] or len(e) != len(r):
+                        continue
+                    score = sum(1 for x, y in zip(r, e) if eq_val(x, y))
+                    if score > best_score:
+                        best, best_score = idx, score
+                if best is not None:
+                    cell_ok[i] = [eq_val(x, y) for x, y in zip(r, expected_rows[best])]
+    return {
+        "columns_match": True,
+        "expected_columns": expected_cols,
+        "expected_count": len(expected_rows),
+        "ordered": ordered,
+        "matched": sum(1 for ok in row_ok if ok),
+        "row_ok": row_ok,
+        "cell_ok": cell_ok,
+    }
+
+
 def preview_tables(schema_sql, seed_sql, limit=10):
     con = sqlite3.connect(":memory:")
     try:
@@ -141,24 +190,33 @@ def main():
             return
         if mode == "run":
             cols, rows = run_query(req["schemaSQL"], req["seedSQL"], user_sql)
-            print(json.dumps({"columns": cols, "rows": rows, "truncated": len(rows) > 200}))
+            out = {"columns": cols, "rows": rows, "truncated": len(rows) > 200}
+            exp = req.get("expected")
+            if exp:
+                out["compare"] = compare_cells(cols, rows, exp, req.get("ordered", False))
+            print(json.dumps(out))
         elif mode == "check":
             problem = req["problem"]
             expected = problem["expected"]
             total = len(expected)
+            cases, passed = [], 0
             for i, (case, exp) in enumerate(zip(problem["cases"], expected)):
+                entry = {"case": i + 1, "ok": False}
                 try:
                     cols, rows = run_query(problem["schemaSQL"], case, user_sql)
                 except sqlite3.Error as e:
-                    print(json.dumps({"ok": False, "case": i + 1, "total": total,
-                                      "error": str(e), "detail": f"case {i + 1}/{total}: SQL error: {e}"}))
-                    return
+                    entry["detail"] = f"SQL error: {e}"
+                    cases.append(entry)
+                    continue
                 mismatch = compare(cols, rows, exp, problem.get("ordered", False))
                 if mismatch:
-                    print(json.dumps({"ok": False, "case": i + 1, "total": total,
-                                      "detail": f"case {i + 1}/{total} failed:\n{mismatch}"}))
-                    return
-            print(json.dumps({"ok": True, "total": total}))
+                    entry["detail"] = mismatch
+                else:
+                    entry["ok"] = True
+                    passed += 1
+                cases.append(entry)
+            print(json.dumps({"ok": passed == total, "passed": passed,
+                              "total": total, "cases": cases}))
         else:
             print(json.dumps({"error": f"unknown mode {mode!r}"}))
     except sqlite3.Error as e:

@@ -139,6 +139,7 @@ local function define_hl()
     SqlLeetMedium = "DiagnosticWarn",
     SqlLeetHard = "DiagnosticError",
     SqlLeetOk = "DiagnosticOk",
+    SqlLeetBad = "DiagnosticError",
     SqlLeetSolved = "DiagnosticOk",
     SqlLeetPeeked = "DiagnosticWarn",
   }
@@ -340,7 +341,8 @@ local function solution_path(id)
   return state_dir .. "/solutions/" .. id .. ".sql"
 end
 
-local function render_result(lines, hl, is_table)
+local function render_result(lines, opts)
+  opts = opts or {}
   local cur = M._current
   if not cur or not vim.api.nvim_buf_is_valid(cur.res_buf) then return end
   vim.bo[cur.res_buf].modifiable = true
@@ -348,11 +350,17 @@ local function render_result(lines, hl, is_table)
   vim.bo[cur.res_buf].modifiable = false
   local ns = vim.api.nvim_create_namespace("sqlleet_result")
   vim.api.nvim_buf_clear_namespace(cur.res_buf, ns, 0, -1)
-  if hl then
-    vim.api.nvim_buf_set_extmark(cur.res_buf, ns, 0, 0, { end_row = 1, hl_group = hl })
-  elseif is_table and #lines >= 3 then
-    vim.api.nvim_buf_set_extmark(cur.res_buf, ns, 1, 0, { end_row = 2, hl_group = "SqlLeetTableHeader" })
-    vim.api.nvim_buf_set_extmark(cur.res_buf, ns, 2, 0, { end_row = 3, hl_group = "SqlLeetDim" })
+  local function mark(lnum, c0, c1, group)
+    if not group or lnum < 0 or lnum >= #lines then return end
+    pcall(vim.api.nvim_buf_set_extmark, cur.res_buf, ns, lnum, c0,
+      { end_col = c1, hl_group = group, priority = 10 })
+  end
+  if opts.hl then mark(0, 0, #(lines[1] or ""), opts.hl) end
+  for lnum, group in pairs(opts.line_hls or {}) do
+    mark(lnum, 0, #(lines[lnum + 1] or ""), group)
+  end
+  for lnum, segs in pairs(opts.cells or {}) do
+    for _, s in ipairs(segs) do mark(lnum, s[1], s[2], s[3]) end
   end
 end
 
@@ -388,14 +396,74 @@ local function table_lines(cols, rows, limit)
   lines[#lines + 1] = "  " .. table.concat(vim.tbl_map(function(w) return string.rep("-", w) end, widths), "-+-")
   for ri = 1, shown do lines[#lines + 1] = row_line(cells[ri]) end
   if #rows == 0 then lines[#lines + 1] = "  (no rows)" end
-  return lines, #rows - shown
+  local starts, pos = {}, 2
+  for i = 1, #cols do
+    starts[i] = pos
+    pos = pos + widths[i] + 3
+  end
+  return lines, #rows - shown, {
+    starts = starts,
+    widths = widths,
+    cells = cells,
+    header = vim.tbl_map(cell, cols),
+    row_start = 2,
+  }
 end
 
-local function fmt_rows(res)
+local function fmt_run(res)
   local cols, rows = res.columns or {}, res.rows or {}
-  local lines = { ("columns: %s   (%d rows%s)"):format(table.concat(cols, ", "), #rows, res.truncated and ", truncated" or "") }
-  vim.list_extend(lines, (table_lines(cols, rows, 100)))
-  return lines
+  local cmp = res.compare
+  local summary, summary_hl
+  if cmp and not cmp.columns_match then
+    summary = ("✗ columns differ — expected: %s"):format(table.concat(cmp.expected_columns or {}, ", "))
+    summary_hl = "SqlLeetBad"
+  elseif cmp then
+    local expected_count = cmp.expected_count or 0
+    if cmp.matched == #rows and cmp.matched == expected_count then
+      summary = ("✓ output matches expected (case 1, %d rows)"):format(#rows)
+      summary_hl = "SqlLeetOk"
+    else
+      summary = ("✗ output differs — %d/%d rows correct, expected %d"):format(cmp.matched, #rows, expected_count)
+      summary_hl = "SqlLeetBad"
+    end
+  else
+    summary = ("columns: %s   (%d rows%s)"):format(table.concat(cols, ", "), #rows,
+      res.truncated and ", truncated" or "")
+    summary_hl = "SqlLeetDim"
+  end
+
+  local tlines, omitted, meta = table_lines(cols, rows, 100)
+  local lines = { summary }
+  vim.list_extend(lines, tlines)
+  if omitted > 0 then lines[#lines + 1] = ("  … (+%d more rows)"):format(omitted) end
+
+  local hls, cells = { [0] = summary_hl }, {}
+  if meta then
+    local offset = 1
+    hls[offset + 1] = "SqlLeetDim"
+    if cmp then
+      local segs = {}
+      for i, text in ipairs(meta.header) do
+        segs[#segs + 1] = { meta.starts[i], meta.starts[i] + #text,
+          cmp.columns_match and "SqlLeetOk" or "SqlLeetBad" }
+      end
+      cells[offset] = segs
+      for ri = 1, #meta.cells do
+        local ok_row = cmp.cell_ok and cmp.cell_ok[ri]
+        if ok_row then
+          local row_segs = {}
+          for i, text in ipairs(meta.cells[ri]) do
+            row_segs[#row_segs + 1] = { meta.starts[i], meta.starts[i] + #text,
+              ok_row[i] and "SqlLeetOk" or "SqlLeetBad" }
+          end
+          cells[offset + meta.row_start + ri - 1] = row_segs
+        end
+      end
+    else
+      hls[offset] = "SqlLeetTableHeader"
+    end
+  end
+  return lines, { line_hls = hls, cells = cells }
 end
 
 local function current_sql()
@@ -407,16 +475,20 @@ end
 function M.run()
   local cur = M._current
   if not cur then return notify("no active problem", vim.log.levels.WARN) end
-  render_result({ "running..." })
+  render_result({ "running..." }, { hl = "SqlLeetDim" })
+  local exp = cur.problem.expected and cur.problem.expected[1]
   run_py({ "run.py", "run" }, {
     schemaSQL = cur.problem.schemaSQL,
     seedSQL = cur.problem.cases[1],
     sql = current_sql(),
+    expected = exp,
+    ordered = cur.problem.ordered or false,
   }, function(res)
     if res.error then
-      render_result({ "✗ " .. res.error }, "DiagnosticError")
+      render_result({ "✗ " .. res.error }, { hl = "DiagnosticError" })
     else
-      render_result(fmt_rows(res), nil, true)
+      local lines, opts = fmt_run(res)
+      render_result(lines, opts)
     end
   end)
 end
@@ -424,24 +496,37 @@ end
 function M.submit()
   local cur = M._current
   if not cur then return notify("no active problem", vim.log.levels.WARN) end
-  render_result({ "submitting..." })
+  render_result({ "submitting..." }, { hl = "SqlLeetDim" })
   run_py({ "run.py", "check" }, { problem = cur.problem, sql = current_sql() }, function(res)
     local pr = prog(cur.problem.id)
     pr.attempts = (pr.attempts or 0) + 1
     if res.error then
       progress_save()
-      return render_result({ "✗ " .. res.error }, "DiagnosticError")
+      return render_result({ "✗ " .. res.error }, { hl = "DiagnosticError" })
     end
     if res.ok then
       pr.solved = true
       progress_save()
-      render_result({ ("✓ Passed all %d cases"):format(res.total) }, "DiagnosticOk")
+      render_result({ ("✓ Passed all %d cases"):format(res.total) }, { hl = "SqlLeetOk" })
       notify(("solved: %s"):format(cur.problem.title))
     else
       progress_save()
-      local lines = { ("✗ Failed case %d/%d"):format(res.case, res.total) }
-      for l in (res.detail or ""):gmatch("[^\n]+") do lines[#lines + 1] = "  " .. l end
-      render_result(lines, "DiagnosticError")
+      local lines = { ("✗ %d/%d cases passed"):format(res.passed or 0, res.total or 0) }
+      local hls = { [0] = "SqlLeetBad" }
+      for _, c in ipairs(res.cases or {}) do
+        if c.ok then
+          lines[#lines + 1] = ("  ✓ case %d/%d passed"):format(c.case, res.total)
+          hls[#lines - 1] = "SqlLeetOk"
+        else
+          lines[#lines + 1] = ("  ✗ case %d/%d failed"):format(c.case, res.total)
+          hls[#lines - 1] = "SqlLeetBad"
+          for l in ((c.detail or ""):gsub("\r", "")):gmatch("[^\n]+") do
+            lines[#lines + 1] = "      " .. l
+            hls[#lines - 1] = "SqlLeetDim"
+          end
+        end
+      end
+      render_result(lines, { line_hls = hls })
     end
   end)
 end
@@ -454,7 +539,7 @@ function M.reveal()
   progress_save()
   local lines = { "reference solution (SQLite-dialect):" }
   for l in (cur.problem.solutionSQL or ""):gmatch("[^\n]*") do lines[#lines + 1] = l end
-  render_result(lines, "Title")
+  render_result(lines, { hl = "Title" })
 end
 
 local function render_desc(p, desc_buf, tables)
