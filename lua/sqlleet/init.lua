@@ -220,9 +220,8 @@ function M.list()
     local rendering = false
     local last_prompt = nil
 
-    local function render(keep_cursor)
+    local function render()
       rendering = true
-      local lnum = vim.api.nvim_win_get_cursor(win)[1]
       local prompt = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "> "
       last_prompt = prompt
       local q = prompt:gsub("^>%s?", "")
@@ -231,31 +230,35 @@ function M.list()
           .. " " .. p.difficulty .. " " .. table.concat(p.topics or {}, " "))
       end, problems)
       sel = math.min(math.max(sel, 1), math.max(#items, 1))
+      local avail = math.max(vim.api.nvim_win_get_height(win) - 2, 1)
+      local first = 1
+      if #items > avail then
+        first = math.min(math.max(sel - math.floor(avail / 2), 1), #items - avail + 1)
+      end
+      local last = math.min(#items, first + avail - 1)
       local lines = { prompt, "" }
       local all_segs = {}
-      for i, p in ipairs(items) do
-        local text, segs = fmt_item(p)
+      for i = first, last do
+        local text, segs = fmt_item(items[i])
         lines[#lines + 1] = text
-        all_segs[i] = segs
+        all_segs[#all_segs + 1] = { i - first + 2, segs }
       end
       if #items == 0 then lines[#lines + 1] = "  (no problems match)" end
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-      for i, segs in ipairs(all_segs) do
+      for _, entry in ipairs(all_segs) do
+        local row, segs = entry[1], entry[2]
         for _, s in ipairs(segs) do
-          pcall(vim.api.nvim_buf_set_extmark, buf, ns, i + 1, s[1],
+          pcall(vim.api.nvim_buf_set_extmark, buf, ns, row, s[1],
             { end_col = s[2], hl_group = s[3], priority = 10 })
         end
       end
       if items[sel] then
-        vim.api.nvim_buf_set_extmark(buf, ns, sel + 1, 0,
-          { end_row = sel + 2, hl_group = "Visual", priority = 1 })
+        local row = sel - first + 2
+        vim.api.nvim_buf_set_extmark(buf, ns, row, 0,
+          { end_row = row + 1, hl_group = "Visual", priority = 1 })
       end
-      if keep_cursor then
-        pcall(vim.api.nvim_win_set_cursor, win, { math.min(lnum, #lines), 0 })
-      else
-        vim.api.nvim_win_set_cursor(win, { 1, #prompt })
-      end
+      vim.api.nvim_win_set_cursor(win, { 1, #prompt })
       rendering = false
     end
 
@@ -275,7 +278,7 @@ function M.list()
     end
     local function move(d)
       sel = math.min(math.max(sel + d, 1), math.max(#items, 1))
-      vim.schedule(function() render(true) end)
+      vim.schedule(function() render() end)
     end
 
     local map = function(mode, lhs, fn)
@@ -296,8 +299,8 @@ function M.list()
     map("n", "<C-p>", function() move(-1) end)
     map("n", "j", function() move(1) end)
     map("n", "k", function() move(-1) end)
-    map("n", "gg", function() sel = 1 render(true) end)
-    map("n", "G", function() sel = #items render(true) end)
+    map("n", "gg", function() sel = 1 render() end)
+    map("n", "G", function() sel = #items render() end)
     map("n", "<CR>", confirm)
     map("n", "q", close)
     map("n", "<Esc>", close)
@@ -309,12 +312,12 @@ function M.list()
         local prompt = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or "> "
         if prompt == last_prompt then return end
         sel = 1
-        render(false)
+        render()
       end,
     })
 
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "> ", "" })
-    render(false)
+    render()
     vim.cmd("startinsert")
   end)
 end
